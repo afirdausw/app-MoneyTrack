@@ -13,7 +13,8 @@ export type AuditEntity =
   | 'split'
   | 'wallet'
   | 'workspace'
-  | 'invoice';
+  | 'invoice'
+  | 'project_allocation';
 export type AuditAction = 'create' | 'update' | 'delete' | 'settle';
 
 export interface AuditEntry {
@@ -108,6 +109,18 @@ export function summarizeAudit(entityType: string, action: AuditAction, meta: Me
       return action === 'delete'
         ? `menghapus invoice ${str(meta.number)} "${str(meta.title)}"`
         : `membuat invoice ${str(meta.number)} "${str(meta.title)}" ${money(meta.amountMinor, meta.currency)}`;
+    case 'project_allocation': {
+      const what = meta.kind === 'payout' ? 'bagian' : 'pos';
+      const where = `project "${str(meta.projectName)}"`;
+      if (action === 'delete') return `menghapus ${what} "${str(meta.name)}" dari ${where}`;
+      if (action === 'update') {
+        const changed = meta.beforePlannedMinor !== meta.plannedMinor;
+        return `mengubah ${what} "${str(meta.name)}" di ${where}${
+          changed ? ` (${money(meta.beforePlannedMinor, meta.currency)} → ${money(meta.plannedMinor, meta.currency)})` : ''
+        }`;
+      }
+      return `menambah ${what} "${str(meta.name)}" ${money(meta.plannedMinor, meta.currency)} di ${where}`;
+    }
     case 'workspace': {
       const changes = (meta.changes ?? {}) as Meta;
       const parts = [

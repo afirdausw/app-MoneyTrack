@@ -41,8 +41,26 @@ export const projectSchema = z.object({
   clientId: idSchema.nullish().transform((v) => v ?? null),
   status: z.enum(['active', 'completed', 'paused']).default('active'),
   budgetMinor: z.number().int().min(0, 'Anggaran tidak boleh negatif').max(MAX_AMOUNT_MINOR).default(0),
+  /** Dompet khusus project (opsional). */
+  walletId: idSchema.nullish().transform((v) => v ?? null),
 });
 export type ProjectInput = z.infer<typeof projectSchema>;
+
+export const allocationSchema = z.object({
+  kind: z.enum(['expense', 'payout'], { errorMap: () => ({ message: 'Pilih jenis pos' }) }),
+  name: z
+    .string({ required_error: 'Nama pos wajib diisi' })
+    .trim()
+    .min(1, 'Nama pos wajib diisi')
+    .max(140, 'Nama pos maksimal 140 karakter'),
+  plannedMinor: z
+    .number({ invalid_type_error: 'Nominal wajib diisi' })
+    .int('Nominal tidak valid')
+    .min(0, 'Nominal tidak boleh negatif')
+    .max(MAX_AMOUNT_MINOR, 'Nominal terlalu besar'),
+  notes: optionalText(500, 'Catatan maksimal 500 karakter'),
+});
+export type AllocationInput = z.infer<typeof allocationSchema>;
 
 export const invoiceSchema = z
   .object({

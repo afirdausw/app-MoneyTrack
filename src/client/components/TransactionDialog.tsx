@@ -16,6 +16,7 @@ import { compressImage, formatBytes } from '@client/lib/image';
 import { convertAmountText } from '@client/lib/amountText';
 import { TRANSACTION_TYPE_LABEL, formatDateKey } from '@client/lib/labels';
 import type {
+  AllocationKind,
   CategoryItem,
   ReceiptItem,
   TransactionDetail,
@@ -44,6 +45,8 @@ export interface TransactionPrefill {
   /** Bayar 1-Klik tagihan rutin: jatuh tempo dimajukan saat transaksi disimpan. */
   recurringBill?: { id: number; title: string; nextDueDate: string } | null;
   projectId?: number | null;
+  /** Pos alokasi dana project (pengeluaran), mis. dari tombol Bayar/Catat di halaman project. */
+  allocationId?: number | null;
   /** Catat Pembayaran invoice: pemasukan ditautkan ke invoice ini. */
   invoice?: { id: number; number: string } | null;
 }
@@ -56,12 +59,20 @@ interface TransactionDialogProps {
   wallets: WorkspaceWallet[];
   categories: CategoryItem[];
   /** Mode bisnis: project yang bisa dipilih (kosong = field disembunyikan). */
-  projects?: Array<{ id: number; name: string }>;
+  projects?: ProjectOption[];
   /** null = transaksi baru. */
   transactionId: number | null;
   prefill?: TransactionPrefill;
   /** Dipanggil setiap ada perubahan data (simpan, hapus, struk) agar daftar & saldo dimuat ulang. */
   onChanged: () => void;
+}
+
+/** Project untuk form transaksi: dompet khusus & pos alokasinya (opsional). */
+export interface ProjectOption {
+  id: number;
+  name: string;
+  wallet?: { id: number } | null;
+  allocations?: Array<{ id: number; name: string; kind: AllocationKind }>;
 }
 
 const TITLE_ID = 'transaction-dialog-title';
@@ -74,6 +85,7 @@ interface FormValues {
   targetWalletId: string;
   categoryId: string;
   projectId: string;
+  allocationId: string;
   amount: string;
   title: string;
   date: string;
@@ -121,6 +133,7 @@ export function TransactionDialog({
           targetWalletId: z.string(),
           categoryId: z.string(),
           projectId: z.string(),
+          allocationId: z.string(),
           amount: z.string().trim().min(1, 'Nominal wajib diisi'),
           title: z.string().trim().min(1, 'Keterangan wajib diisi').max(160, 'Maksimal 160 karakter'),
           date: z.string().min(1, 'Tanggal wajib diisi'),
@@ -157,6 +170,10 @@ export function TransactionDialog({
   );
 
   const defaultWallet = prefill?.walletId ?? wallets[0]?.id ?? null;
+  /** Project yang dompet khususnya adalah `walletId` (transaksi dompet ini otomatis masuk ke project tsb). */
+  const projectOfWallet = (walletId: string | number | null) =>
+    walletId === null ? undefined : projects.find((p) => p.wallet && String(p.wallet.id) === String(walletId));
+  const defaultProjectId = prefill?.projectId ?? projectOfWallet(defaultWallet)?.id ?? null;
   const defaultWalletCurrency = wallets.find((w) => w.id === defaultWallet)?.currency ?? workspace.primaryCurrency;
 
   const {
@@ -176,7 +193,8 @@ export function TransactionDialog({
       walletId: defaultWallet ? String(defaultWallet) : '',
       targetWalletId: '',
       categoryId: prefill?.categoryId ? String(prefill.categoryId) : '',
-      projectId: prefill?.projectId ? String(prefill.projectId) : '',
+      projectId: defaultProjectId ? String(defaultProjectId) : '',
+      allocationId: prefill?.allocationId ? String(prefill.allocationId) : '',
       amount: prefill?.amountMinor ? formatAmountInput(prefill.amountMinor, defaultWalletCurrency) : '',
       title: prefill?.title ?? '',
       date: toDateInput(new Date()),
@@ -212,6 +230,9 @@ export function TransactionDialog({
   const type = watch('type');
   const walletId = watch('walletId');
   const categoryId = watch('categoryId');
+  const projectId = watch('projectId');
+  const selectedProject = projects.find((p) => String(p.id) === projectId);
+  const projectAllocations = selectedProject?.allocations ?? [];
   const amountText = watch('amount');
   // Kurs diketik berformat locale ("16.250"); hitungan memakai angka polos ("16250").
   const rateText = toPlainNumber(watch('exchangeRate') ?? '', workspace.primaryCurrency);
@@ -230,6 +251,7 @@ export function TransactionDialog({
     const current = categories.find((c) => String(c.id) === categoryId);
     if (!current || current.type !== next) setValue('categoryId', '');
     if (next !== 'transfer') setValue('targetWalletId', '');
+    if (next !== 'expense') setValue('allocationId', '');
   }
 
   async function uploadReceipt(txId: number, file: File): Promise<void> {
@@ -264,6 +286,7 @@ export function TransactionDialog({
         : {}),
       ...(!editing && recurringBill ? { recurringBillId: recurringBill.id } : {}),
       projectId: values.type !== 'transfer' && values.projectId ? Number(values.projectId) : null,
+      allocationId: values.type === 'expense' && values.allocationId ? Number(values.allocationId) : null,
       // Pertahankan tautan invoice saat mengedit pembayaran (jika tetap pemasukan).
       invoiceId: values.type === 'income' ? (detail?.invoice?.id ?? prefillInvoice?.id ?? null) : null,
     };
@@ -546,6 +569,9 @@ export function TransactionDialog({
                       onChange: (event: { target: { value: string } }) => {
                         const next = walletById.get(event.target.value);
                         if (wallet && next) setValue('amount', convertAmountText(amountText ?? '', wallet.currency, next.currency));
+                        // Dompet khusus project → project terisi otomatis (bila belum dipilih).
+                        const linked = projectOfWallet(event.target.value);
+                        if (linked && !projectId) setValue('projectId', String(linked.id));
                       },
                     })}
                   >
@@ -634,11 +660,30 @@ export function TransactionDialog({
 
               {type !== 'transfer' && projects.length > 0 ? (
                 <FormField id="tx-project" label="Project (opsional)" hint="Dihitung ke omzet/biaya project untuk laporan profit.">
-                  <Select id="tx-project" {...register('projectId')}>
+                  <Select
+                    id="tx-project"
+                    {...register('projectId', {
+                      // Pos alokasi milik project lama tidak berlaku lagi.
+                      onChange: () => setValue('allocationId', ''),
+                    })}
+                  >
                     <option value="">Tanpa project</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
+                      </option>
+                    ))}
+                  </Select>
+                </FormField>
+              ) : null}
+
+              {type === 'expense' && projectAllocations.length > 0 ? (
+                <FormField id="tx-allocation" label="Pos alokasi (opsional)" hint="Dihitung ke realisasi pos ini di halaman project.">
+                  <Select id="tx-allocation" {...register('allocationId')}>
+                    <option value="">Belum masuk pos</option>
+                    {projectAllocations.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.kind === 'payout' ? `Bagian: ${a.name}` : a.name}
                       </option>
                     ))}
                   </Select>
@@ -816,6 +861,7 @@ function formValuesFrom(data: TransactionDetail, primaryCurrency: WorkspaceSumma
     targetWalletId: data.targetWallet ? String(data.targetWallet.id) : '',
     categoryId: data.category ? String(data.category.id) : '',
     projectId: data.project ? String(data.project.id) : '',
+    allocationId: data.allocation ? String(data.allocation.id) : '',
     amount: formatAmountInput(data.amountMinor, data.currency),
     title: data.title,
     date: toDateInput(new Date(data.occurredAt)),

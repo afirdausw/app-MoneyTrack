@@ -180,6 +180,8 @@ export interface TransactionItem {
   createdBy: { id: number; name: string };
   /** Mode bisnis: project tempat transaksi ini dihitung, dan invoice yang dibayar (khusus pemasukan). */
   project: { id: number; name: string } | null;
+  /** Pos alokasi dana project (khusus pengeluaran). */
+  allocation: { id: number; name: string; kind: AllocationKind } | null;
   invoice: { id: number; number: string } | null;
   receiptCount: number;
   /** Diisi bila transaksi berasal dari Workspace lain lewat dompet `full_transparent` (baca saja). */
@@ -349,10 +351,45 @@ export interface ProjectItem {
   /** Estimasi anggaran biaya project (0 = tanpa anggaran). */
   budgetMinor: number;
   client: { id: number; name: string } | null;
+  /** Dompet khusus project: transaksinya otomatis dihitung ke project ini. */
+  wallet: { id: number; name: string } | null;
   incomeMinor: number;
   expenseMinor: number;
   profitMinor: number;
+  /** Jumlah rencana semua pos alokasi. */
+  allocatedMinor: number;
+  /** Pos alokasi ringkas (untuk pilihan Pos di form transaksi). */
+  allocations: Array<{ id: number; name: string; kind: AllocationKind }>;
   createdAt: string;
+}
+
+export type AllocationKind = 'expense' | 'payout';
+
+export interface ProjectAllocationItem {
+  id: number;
+  kind: AllocationKind;
+  name: string;
+  /** Rencana biaya (`expense`) atau bagian orang (`payout`). */
+  plannedMinor: number;
+  /** Realisasi: total pengeluaran yang dicatat ke pos ini. */
+  usedMinor: number;
+  notes: string | null;
+  transactionCount: number;
+}
+
+/** Ringkasan alokasi dana satu project (semua nominal dalam mata uang Workspace). */
+export interface ProjectAllocationSummary {
+  project: ProjectItem;
+  incomeMinor: number;
+  expenseMinor: number;
+  allocatedMinor: number;
+  /** Negatif = total alokasi melebihi dana yang sudah masuk. */
+  unallocatedMinor: number;
+  usedMinor: number;
+  unassignedExpenseMinor: number;
+  unassignedCount: number;
+  cashMinor: number;
+  allocations: ProjectAllocationItem[];
 }
 
 export type InvoiceStatusType = 'draft' | 'sent' | 'partial' | 'paid' | 'overdue';

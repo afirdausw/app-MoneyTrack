@@ -1,19 +1,32 @@
-import { and, asc, count, desc, eq, inArray, isNotNull, like, ne, sql } from 'drizzle-orm';
-import { clients, invoices, projects, transactions } from '@server/db/schema';
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, like, ne, sql } from 'drizzle-orm';
+import { clients, invoices, projectAllocations, projects, transactions, wallets } from '@server/db/schema';
 import type { DbClient } from '@server/lib/http';
 import { recordAudit } from '@server/services/audit-service';
 import type { Actor } from '@server/services/transaction-service';
+import { findLinkedWallet } from '@server/services/wallet-service';
 import type { DbTransaction } from '@server/services/workspace-service';
-import type { ClientItem, CurrencyCode, InvoiceItem, ProjectItem } from '@shared/types/domain';
+import type {
+  AllocationKind,
+  ClientItem,
+  CurrencyCode,
+  InvoiceItem,
+  ProjectAllocationSummary,
+  ProjectItem,
+} from '@shared/types/domain';
+import { allocationTotals } from '@shared/utils/allocation';
 import { type StoredInvoiceStatus, effectiveInvoiceStatus, nextInvoiceNumber, statusAfterPayment } from '@shared/utils/invoice';
 import { dateKeyToDate, toDateKey } from '@shared/utils/schedule';
-import type { ClientInput, InvoiceInput, ProjectInput } from '@shared/validation/business';
+import type { AllocationInput, ClientInput, InvoiceInput, ProjectInput } from '@shared/validation/business';
 
 export type BusinessErrorCode =
   | 'CLIENT_NOT_FOUND'
   | 'PROJECT_NOT_FOUND'
   | 'INVOICE_NOT_FOUND'
-  | 'INVOICE_NUMBER_TAKEN';
+  | 'INVOICE_NUMBER_TAKEN'
+  | 'ALLOCATION_NOT_FOUND'
+  | 'ALLOCATION_PROJECT_MISMATCH'
+  | 'WALLET_NOT_LINKED'
+  | 'WALLET_IN_USE';
 export type BizResult<T> = { ok: true; value: T } | { ok: false; code: BusinessErrorCode };
 
 function isDuplicate(err: unknown): boolean {
@@ -114,7 +127,7 @@ export async function deleteClient(db: DbClient, workspaceId: number, clientId: 
 // ---------- Project ----------
 
 export async function listProjects(db: DbClient, workspaceId: number): Promise<ProjectItem[]> {
-  const [rows, totals] = await Promise.all([
+  const [rows, totals, allocations] = await Promise.all([
     db
       .select({
         id: projects.id,
@@ -124,9 +137,12 @@ export async function listProjects(db: DbClient, workspaceId: number): Promise<P
         createdAt: projects.createdAt,
         clientId: clients.id,
         clientName: clients.name,
+        walletId: wallets.id,
+        walletName: wallets.name,
       })
       .from(projects)
       .leftJoin(clients, eq(projects.clientId, clients.id))
+      .leftJoin(wallets, eq(projects.walletId, wallets.id))
       .where(eq(projects.workspaceId, workspaceId))
       .orderBy(asc(projects.status), desc(projects.id)),
     db
@@ -138,9 +154,21 @@ export async function listProjects(db: DbClient, workspaceId: number): Promise<P
       .from(transactions)
       .where(and(eq(transactions.workspaceId, workspaceId), isNotNull(transactions.projectId), ne(transactions.type, 'transfer')))
       .groupBy(transactions.projectId, transactions.type),
+    db
+      .select({
+        id: projectAllocations.id,
+        projectId: projectAllocations.projectId,
+        name: projectAllocations.name,
+        kind: projectAllocations.kind,
+        plannedMinor: projectAllocations.plannedMinor,
+      })
+      .from(projectAllocations)
+      .where(eq(projectAllocations.workspaceId, workspaceId))
+      .orderBy(asc(projectAllocations.kind), asc(projectAllocations.id)),
   ]);
 
   return rows.map((p) => {
+    const own = allocations.filter((a) => a.projectId === p.id);
     const sumType = (type: string) => Number(totals.find((t) => t.projectId === p.id && t.type === type)?.total ?? 0);
     const income = sumType('income');
     const expense = sumType('expense');
@@ -150,9 +178,12 @@ export async function listProjects(db: DbClient, workspaceId: number): Promise<P
       status: p.status,
       budgetMinor: p.budgetMinor,
       client: p.clientId !== null && p.clientName !== null ? { id: p.clientId, name: p.clientName } : null,
+      wallet: p.walletId !== null && p.walletName !== null ? { id: p.walletId, name: p.walletName } : null,
       incomeMinor: income,
       expenseMinor: expense,
       profitMinor: income - expense,
+      allocatedMinor: own.reduce((acc, a) => acc + a.plannedMinor, 0),
+      allocations: own.map((a) => ({ id: a.id, name: a.name, kind: a.kind })),
       createdAt: p.createdAt.toISOString(),
     };
   });
@@ -162,10 +193,34 @@ async function checkClient(db: DbClient, workspaceId: number, clientId: number |
   return clientId === null || belongs(db, clients, workspaceId, clientId);
 }
 
+/** Dompet project harus tertaut ke Workspace dan belum dipakai project lain. */
+async function checkProjectWallet(
+  db: DbClient,
+  workspaceId: number,
+  walletId: number | null,
+  projectId: number | null
+): Promise<BusinessErrorCode | null> {
+  if (walletId === null) return null;
+  if (!(await findLinkedWallet(db, workspaceId, walletId))) return 'WALLET_NOT_LINKED';
+  const used = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.walletId, walletId), projectId === null ? undefined : ne(projects.id, projectId)))
+    .limit(1);
+  return used.length > 0 ? 'WALLET_IN_USE' : null;
+}
+
 export async function createProject(db: DbClient, workspaceId: number, input: ProjectInput): Promise<BizResult<number>> {
   if (!(await checkClient(db, workspaceId, input.clientId))) return { ok: false, code: 'CLIENT_NOT_FOUND' };
-  const [result] = await db.insert(projects).values({ ...input, workspaceId });
-  return { ok: true, value: Number(result.insertId) };
+  const walletError = await checkProjectWallet(db, workspaceId, input.walletId, null);
+  if (walletError) return { ok: false, code: walletError };
+  try {
+    const [result] = await db.insert(projects).values({ ...input, workspaceId });
+    return { ok: true, value: Number(result.insertId) };
+  } catch (err) {
+    if (isDuplicate(err)) return { ok: false, code: 'WALLET_IN_USE' };
+    throw err;
+  }
 }
 
 export async function updateProject(
@@ -176,11 +231,21 @@ export async function updateProject(
 ): Promise<BizResult<true>> {
   if (!(await belongs(db, projects, workspaceId, projectId))) return { ok: false, code: 'PROJECT_NOT_FOUND' };
   if (!(await checkClient(db, workspaceId, input.clientId))) return { ok: false, code: 'CLIENT_NOT_FOUND' };
-  await db.update(projects).set(input).where(eq(projects.id, projectId));
+  const walletError = await checkProjectWallet(db, workspaceId, input.walletId, projectId);
+  if (walletError) return { ok: false, code: walletError };
+  try {
+    await db.update(projects).set(input).where(eq(projects.id, projectId));
+  } catch (err) {
+    if (isDuplicate(err)) return { ok: false, code: 'WALLET_IN_USE' };
+    throw err;
+  }
   return { ok: true, value: true };
 }
 
-/** Transaksi project tetap ada, hanya dilepas dari project (kolom tanpa FK, jadi dikosongkan manual). */
+/**
+ * Transaksi project tetap ada, hanya dilepas dari project (kolom tanpa FK, jadi dikosongkan manual).
+ * Pos alokasi ikut terhapus (FK cascade) dan `allocation_id` transaksinya menjadi NULL.
+ */
 export async function deleteProject(db: DbClient, workspaceId: number, projectId: number): Promise<BizResult<true>> {
   if (!(await belongs(db, projects, workspaceId, projectId))) return { ok: false, code: 'PROJECT_NOT_FOUND' };
   await db.transaction(async (tx) => {
@@ -370,17 +435,29 @@ export async function deleteInvoice(db: DbClient, actor: Actor, invoiceId: numbe
 }
 
 /**
- * Validasi tautan project/invoice sebuah transaksi. Invoice tanpa project eksplisit mewarisi project invoice.
+ * Validasi tautan project/invoice/pos alokasi sebuah transaksi. Project yang tidak diisi diwarisi dari
+ * (berurutan) pos alokasi, invoice, lalu dompet khusus project.
  */
 export async function resolveBusinessLinks(
   db: DbClient,
   workspaceId: number,
-  links: { projectId?: number | null; invoiceId?: number | null }
-): Promise<BizResult<{ projectId: number | null; invoiceId: number | null }>> {
+  links: { projectId?: number | null; invoiceId?: number | null; allocationId?: number | null; walletId?: number | null }
+): Promise<BizResult<{ projectId: number | null; invoiceId: number | null; allocationId: number | null }>> {
   let projectId = links.projectId ?? null;
   const invoiceId = links.invoiceId ?? null;
+  const allocationId = links.allocationId ?? null;
   if (projectId !== null && !(await belongs(db, projects, workspaceId, projectId))) {
     return { ok: false, code: 'PROJECT_NOT_FOUND' };
+  }
+  if (allocationId !== null) {
+    const rows = await db
+      .select({ projectId: projectAllocations.projectId })
+      .from(projectAllocations)
+      .where(and(eq(projectAllocations.id, allocationId), eq(projectAllocations.workspaceId, workspaceId)))
+      .limit(1);
+    if (!rows[0]) return { ok: false, code: 'ALLOCATION_NOT_FOUND' };
+    if (projectId !== null && projectId !== rows[0].projectId) return { ok: false, code: 'ALLOCATION_PROJECT_MISMATCH' };
+    projectId = rows[0].projectId;
   }
   if (invoiceId !== null) {
     const rows = await db
@@ -391,7 +468,15 @@ export async function resolveBusinessLinks(
     if (!rows[0]) return { ok: false, code: 'INVOICE_NOT_FOUND' };
     projectId ??= rows[0].projectId;
   }
-  return { ok: true, value: { projectId, invoiceId } };
+  if (projectId === null && links.walletId) {
+    const rows = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.workspaceId, workspaceId), eq(projects.walletId, links.walletId)))
+      .limit(1);
+    projectId = rows[0]?.id ?? null;
+  }
+  return { ok: true, value: { projectId, invoiceId, allocationId } };
 }
 
 /**
@@ -436,4 +521,183 @@ export async function workspaceHasBusinessData(db: DbClient, workspaceId: number
       .limit(1),
   ]);
   return inv.length > 0 || proj.length > 0;
+}
+
+// ---------- Alokasi dana project ----------
+
+async function findAllocation(db: DbClient, workspaceId: number, projectId: number, allocationId: number) {
+  const rows = await db
+    .select({
+      id: projectAllocations.id,
+      name: projectAllocations.name,
+      kind: projectAllocations.kind,
+      plannedMinor: projectAllocations.plannedMinor,
+    })
+    .from(projectAllocations)
+    .where(
+      and(
+        eq(projectAllocations.id, allocationId),
+        eq(projectAllocations.workspaceId, workspaceId),
+        eq(projectAllocations.projectId, projectId)
+      )
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+async function projectName(db: DbClient, workspaceId: number, projectId: number): Promise<string | null> {
+  const rows = await db
+    .select({ name: projects.name })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), eq(projects.workspaceId, workspaceId)))
+    .limit(1);
+  return rows[0]?.name ?? null;
+}
+
+/** Ringkasan alokasi dana: dana masuk, pos & realisasinya, dana belum dibagi, pengeluaran tanpa pos. */
+export async function getAllocationSummary(
+  db: DbClient,
+  workspaceId: number,
+  projectId: number
+): Promise<ProjectAllocationSummary | null> {
+  const project = (await listProjects(db, workspaceId)).find((p) => p.id === projectId);
+  if (!project) return null;
+
+  const projectExpense = and(
+    eq(transactions.workspaceId, workspaceId),
+    eq(transactions.projectId, projectId),
+    eq(transactions.type, 'expense')
+  );
+  const [rows, used, unassigned] = await Promise.all([
+    db
+      .select()
+      .from(projectAllocations)
+      .where(and(eq(projectAllocations.projectId, projectId), eq(projectAllocations.workspaceId, workspaceId)))
+      .orderBy(asc(projectAllocations.kind), asc(projectAllocations.id)),
+    db
+      .select({
+        allocationId: transactions.allocationId,
+        total: sql<string>`coalesce(sum(${transactions.convertedAmountMinor}), 0)`,
+        n: count(),
+      })
+      .from(transactions)
+      .where(and(projectExpense, isNotNull(transactions.allocationId)))
+      .groupBy(transactions.allocationId),
+    db
+      .select({ n: count() })
+      .from(transactions)
+      .where(and(projectExpense, isNull(transactions.allocationId))),
+  ]);
+
+  const allocations = rows.map((a) => {
+    const u = used.find((x) => x.allocationId === a.id);
+    return {
+      id: a.id,
+      kind: a.kind as AllocationKind,
+      name: a.name,
+      plannedMinor: a.plannedMinor,
+      usedMinor: Number(u?.total ?? 0),
+      notes: a.notes,
+      transactionCount: u?.n ?? 0,
+    };
+  });
+  const totals = allocationTotals({ incomeMinor: project.incomeMinor, expenseMinor: project.expenseMinor, allocations });
+  return {
+    project,
+    incomeMinor: project.incomeMinor,
+    expenseMinor: project.expenseMinor,
+    ...totals,
+    unassignedCount: unassigned[0]?.n ?? 0,
+    allocations,
+  };
+}
+
+export async function createAllocation(
+  db: DbClient,
+  actor: Actor,
+  projectId: number,
+  input: AllocationInput
+): Promise<BizResult<number>> {
+  const workspaceId = actor.workspace.id;
+  const name = await projectName(db, workspaceId, projectId);
+  if (name === null) return { ok: false, code: 'PROJECT_NOT_FOUND' };
+  const id = await db.transaction(async (tx) => {
+    const [result] = await tx.insert(projectAllocations).values({ ...input, workspaceId, projectId });
+    const allocationId = Number(result.insertId);
+    await recordAudit(tx, {
+      workspaceId,
+      actorUserId: actor.userId,
+      entityType: 'project_allocation',
+      entityId: allocationId,
+      action: 'create',
+      metadata: {
+        projectName: name,
+        name: input.name,
+        kind: input.kind,
+        plannedMinor: input.plannedMinor,
+        currency: actor.workspace.primaryCurrency,
+      },
+    });
+    return allocationId;
+  });
+  return { ok: true, value: id };
+}
+
+export async function updateAllocation(
+  db: DbClient,
+  actor: Actor,
+  projectId: number,
+  allocationId: number,
+  input: AllocationInput
+): Promise<BizResult<true>> {
+  const workspaceId = actor.workspace.id;
+  const name = await projectName(db, workspaceId, projectId);
+  if (name === null) return { ok: false, code: 'PROJECT_NOT_FOUND' };
+  const current = await findAllocation(db, workspaceId, projectId, allocationId);
+  if (!current) return { ok: false, code: 'ALLOCATION_NOT_FOUND' };
+  await db.transaction(async (tx) => {
+    await tx.update(projectAllocations).set(input).where(eq(projectAllocations.id, allocationId));
+    await recordAudit(tx, {
+      workspaceId,
+      actorUserId: actor.userId,
+      entityType: 'project_allocation',
+      entityId: allocationId,
+      action: 'update',
+      metadata: {
+        projectName: name,
+        name: input.name,
+        kind: input.kind,
+        beforePlannedMinor: current.plannedMinor,
+        plannedMinor: input.plannedMinor,
+        currency: actor.workspace.primaryCurrency,
+      },
+    });
+  });
+  return { ok: true, value: true };
+}
+
+/** Transaksi pos tetap ada; `allocation_id`-nya menjadi NULL (FK set null) sehingga masuk "belum masuk pos". */
+export async function deleteAllocation(
+  db: DbClient,
+  actor: Actor,
+  projectId: number,
+  allocationId: number
+): Promise<BizResult<true>> {
+  const workspaceId = actor.workspace.id;
+  const name = await projectName(db, workspaceId, projectId);
+  if (name === null) return { ok: false, code: 'PROJECT_NOT_FOUND' };
+  const current = await findAllocation(db, workspaceId, projectId, allocationId);
+  if (!current) return { ok: false, code: 'ALLOCATION_NOT_FOUND' };
+  await db.transaction(async (tx) => {
+    await tx.delete(projectAllocations).where(eq(projectAllocations.id, allocationId));
+    await recordAudit(tx, {
+      workspaceId,
+      actorUserId: actor.userId,
+      entityType: 'project_allocation',
+      entityId: allocationId,
+      action: 'delete',
+      metadata: { projectName: name, name: current.name, kind: current.kind },
+    });
+  });
+  return { ok: true, value: true };
 }

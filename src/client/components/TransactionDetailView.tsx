@@ -114,6 +114,9 @@ export function TransactionDetailView({
             </span>
           </Row>
         ) : null}
+        {detail.allocation ? (
+          <Row label="Pos alokasi">{detail.allocation.kind === 'payout' ? `Bagian ${detail.allocation.name}` : detail.allocation.name}</Row>
+        ) : null}
         {detail.invoice ? (
           <Row label="Invoice">
             <span className="inline-flex items-center gap-1.5">

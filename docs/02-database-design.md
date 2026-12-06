@@ -32,9 +32,12 @@ erDiagram
     workspaces ||--o{ clients : "klien"
     clients ||--o{ projects : "proyek"
     projects ||--o{ invoices : "tagihan"
+    projects ||--o{ project_allocations : "pos alokasi"
+    project_allocations ||--o{ transactions : "realisasi"
+    wallets |o--o| projects : "dompet khusus"
 ```
 
-## 2. Pengelompokan 19 Tabel
+## 2. Pengelompokan 20 Tabel
 
 ### A. Autentikasi (`schema/auth.ts`)
 - `users`: Data akun pengguna (`email` unik, `password_hash` opsional jika daftar via Google, `google_id` unik, `avatar_url`).
@@ -62,6 +65,8 @@ erDiagram
 ### D. Freelancer & UMKM (`schema/business.ts`)
 - `clients`: Daftar klien/pelanggan per Workspace bisnis.
 - `projects`: Proyek/pekerjaan terkait klien (`active`, `completed`, `paused`) dan estimasi `budget_minor`. Transaksi dapat ditautkan ke `project_id` untuk menghitung profit bersih per proyek.
+- `project_allocations`: Pos alokasi dana project — `kind` `expense` (pos biaya: transportasi, konsumsi, …) atau `payout` (bagian orang, nama bebas) dengan `planned_minor`. Realisasi tidak disimpan: dihitung dari `transactions` pengeluaran ber-`allocation_id` (FK `ON DELETE SET NULL`). Dana dasar yang dibagi = total pemasukan project.
+- `projects.wallet_id` (opsional, unik): dompet khusus project — transaksi tanpa project di dompet ini otomatis ditautkan ke project tersebut.
 - `invoices`: Tagihan ke klien (`draft`, `sent`, `partial`, `paid`, `overdue`) beserta pelacakan `paid_minor` dan `due_date`.
 
 ## 3. Aturan Penting Skema & Kompatibilitas

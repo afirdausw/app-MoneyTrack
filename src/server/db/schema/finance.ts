@@ -18,6 +18,7 @@ import {
   defaultNowDatetime,
   updatedAtColumn,
 } from '@server/db/schema/helpers';
+import { projectAllocations } from '@server/db/schema/business';
 import { workspaces } from '@server/db/schema/workspaces';
 
 export const wallets = mysqlTable('wallets', {
@@ -127,6 +128,11 @@ export const transactions = mysqlTable(
   occurredAt: defaultNowDatetime('occurred_at'),
   projectId: bigint('project_id', { mode: 'number', unsigned: true }),
   invoiceId: bigint('invoice_id', { mode: 'number', unsigned: true }),
+  /** Mode bisnis: pos alokasi dana project (hanya pengeluaran). */
+  allocationId: bigint('allocation_id', { mode: 'number', unsigned: true }).references(
+    () => projectAllocations.id,
+    { onDelete: 'set null' }
+  ),
   recurringBillId: bigint('recurring_bill_id', { mode: 'number', unsigned: true }).references(
     () => recurringBills.id,
     { onDelete: 'set null' }

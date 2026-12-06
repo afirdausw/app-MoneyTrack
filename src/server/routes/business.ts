@@ -6,22 +6,26 @@ import { type AppEnv, jsonError, jsonOk, requireDb } from '@server/lib/http';
 import { requireWorkspaceRole } from '@server/middleware/workspace';
 import {
   type BusinessErrorCode,
+  createAllocation,
   createClient,
   createInvoice,
   createProject,
+  deleteAllocation,
   deleteClient,
   deleteInvoice,
   deleteProject,
+  getAllocationSummary,
   listClients,
   listInvoices,
   listProjects,
+  updateAllocation,
   updateClient,
   updateInvoice,
   updateProject,
 } from '@server/services/business-service';
 import type { Actor } from '@server/services/transaction-service';
-import type { ClientItem, InvoiceItem, ProjectItem } from '@shared/types/domain';
-import { clientSchema, invoiceSchema, projectSchema } from '@shared/validation/business';
+import type { ClientItem, InvoiceItem, ProjectAllocationSummary, ProjectItem } from '@shared/types/domain';
+import { allocationSchema, clientSchema, invoiceSchema, projectSchema } from '@shared/validation/business';
 
 /**
  * Mode bisnis: klien, project, invoice di bawah `/api/workspaces/:wsId`.
@@ -34,6 +38,10 @@ const ERRORS: Record<BusinessErrorCode, [ContentfulStatusCode, string]> = {
   PROJECT_NOT_FOUND: [404, 'Project tidak ditemukan.'],
   INVOICE_NOT_FOUND: [404, 'Invoice tidak ditemukan.'],
   INVOICE_NUMBER_TAKEN: [409, 'Nomor invoice sudah dipakai di Workspace ini.'],
+  ALLOCATION_NOT_FOUND: [404, 'Pos alokasi tidak ditemukan.'],
+  ALLOCATION_PROJECT_MISMATCH: [400, 'Pos alokasi bukan milik project ini.'],
+  WALLET_NOT_LINKED: [400, 'Dompet tidak tertaut ke Workspace ini.'],
+  WALLET_IN_USE: [409, 'Dompet ini sudah menjadi dompet khusus project lain.'],
 };
 
 function fail(c: Context, code: BusinessErrorCode) {
@@ -141,6 +149,50 @@ businessRoutes.delete('/projects/:projectId', requireWorkspaceRole('admin'), asy
   if (!id) return invalidId(c);
   const result = await deleteProject(db, c.get('workspace').id, id);
   return result.ok ? jsonOk(c, { deleted: true, id }) : fail(c, result.code);
+});
+
+// ---------- Alokasi dana project ----------
+
+businessRoutes.get('/projects/:projectId/allocations', requireWorkspaceRole('viewer'), async (c) => {
+  const db = requireDb(c);
+  if (db instanceof Response) return db;
+  const id = idParam(c, 'projectId');
+  if (!id) return invalidId(c);
+  const summary = await getAllocationSummary(db, c.get('workspace').id, id);
+  return summary ? jsonOk<ProjectAllocationSummary>(c, summary) : fail(c, 'PROJECT_NOT_FOUND');
+});
+
+businessRoutes.post('/projects/:projectId/allocations', requireWorkspaceRole('admin'), async (c) => {
+  const db = requireDb(c);
+  if (db instanceof Response) return db;
+  const id = idParam(c, 'projectId');
+  if (!id) return invalidId(c);
+  const parsed = await parseJson(c, allocationSchema);
+  if (!parsed.ok) return parsed.response;
+  const result = await createAllocation(db, actorOf(c), id, parsed.data);
+  return result.ok ? jsonOk(c, { id: result.value }, 201) : fail(c, result.code);
+});
+
+businessRoutes.patch('/projects/:projectId/allocations/:allocationId', requireWorkspaceRole('admin'), async (c) => {
+  const db = requireDb(c);
+  if (db instanceof Response) return db;
+  const id = idParam(c, 'projectId');
+  const allocationId = idParam(c, 'allocationId');
+  if (!id || !allocationId) return invalidId(c);
+  const parsed = await parseJson(c, allocationSchema);
+  if (!parsed.ok) return parsed.response;
+  const result = await updateAllocation(db, actorOf(c), id, allocationId, parsed.data);
+  return result.ok ? jsonOk(c, { id: allocationId }) : fail(c, result.code);
+});
+
+businessRoutes.delete('/projects/:projectId/allocations/:allocationId', requireWorkspaceRole('admin'), async (c) => {
+  const db = requireDb(c);
+  if (db instanceof Response) return db;
+  const id = idParam(c, 'projectId');
+  const allocationId = idParam(c, 'allocationId');
+  if (!id || !allocationId) return invalidId(c);
+  const result = await deleteAllocation(db, actorOf(c), id, allocationId);
+  return result.ok ? jsonOk(c, { deleted: true, id: allocationId }) : fail(c, result.code);
 });
 
 // ---------- Invoice ----------

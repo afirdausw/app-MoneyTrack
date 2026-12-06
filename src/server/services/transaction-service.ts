@@ -1,9 +1,10 @@
-import { type SQL, and, desc, eq, gte, inArray, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { type SQL, and, desc, eq, gte, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/mysql-core';
 import {
   auditLogs,
   categories,
   invoices,
+  projectAllocations,
   projects,
   receipts,
   transactions,
@@ -43,6 +44,8 @@ export type TransactionErrorCode =
   | 'RECURRING_TYPE_MISMATCH'
   | 'PROJECT_NOT_FOUND'
   | 'INVOICE_NOT_FOUND'
+  | 'ALLOCATION_NOT_FOUND'
+  | 'ALLOCATION_PROJECT_MISMATCH'
   | 'FORBIDDEN';
 
 export type Result<T> = { ok: true; value: T } | { ok: false; code: TransactionErrorCode };
@@ -67,6 +70,7 @@ interface PreparedTransaction {
     occurredAt: Date;
     projectId: number | null;
     invoiceId: number | null;
+    allocationId: number | null;
   };
 }
 
@@ -103,8 +107,20 @@ async function prepare(
   const links = await resolveBusinessLinks(db, workspace.id, {
     projectId: input.type === 'transfer' ? null : input.projectId,
     invoiceId: input.type === 'income' ? input.invoiceId : null,
+    allocationId: input.type === 'expense' ? input.allocationId : null,
+    // Dompet khusus project: transaksi tanpa project otomatis dihitung ke project dompet tsb.
+    walletId: input.type === 'transfer' ? null : wallet.id,
   });
-  if (!links.ok) return { ok: false, code: links.code === 'INVOICE_NOT_FOUND' ? 'INVOICE_NOT_FOUND' : 'PROJECT_NOT_FOUND' };
+  if (!links.ok) {
+    const code = links.code;
+    return {
+      ok: false,
+      code:
+        code === 'INVOICE_NOT_FOUND' || code === 'ALLOCATION_NOT_FOUND' || code === 'ALLOCATION_PROJECT_MISMATCH'
+          ? code
+          : 'PROJECT_NOT_FOUND',
+    };
+  }
 
   let rate = '1';
   if (wallet.currency !== workspace.primaryCurrency) {
@@ -129,6 +145,7 @@ async function prepare(
         occurredAt: input.occurredAt ? new Date(input.occurredAt) : new Date(),
         projectId: links.value.projectId,
         invoiceId: links.value.invoiceId,
+        allocationId: links.value.allocationId,
       },
     },
   };
@@ -342,6 +359,7 @@ export async function deleteTransaction(
 const targetWallet = alias(wallets, 'target_wallet');
 const txProject = alias(projects, 'tx_project');
 const txInvoice = alias(invoices, 'tx_invoice');
+const txAllocation = alias(projectAllocations, 'tx_allocation');
 
 const itemColumns = {
   id: transactions.id,
@@ -368,6 +386,9 @@ const itemColumns = {
   projectName: txProject.name,
   invoiceId: txInvoice.id,
   invoiceNumber: txInvoice.invoiceNumber,
+  allocationId: txAllocation.id,
+  allocationName: txAllocation.name,
+  allocationKind: txAllocation.kind,
   createdByName: users.name,
   receiptCount: sql<number>`(select count(*) from ${receipts} where ${receipts.transactionId} = ${transactions.id})`.mapWith(
     Number
@@ -384,7 +405,8 @@ function baseItemQuery(db: DbClient) {
     .innerJoin(users, eq(transactions.createdByUserId, users.id))
     .innerJoin(workspaces, eq(transactions.workspaceId, workspaces.id))
     .leftJoin(txProject, eq(transactions.projectId, txProject.id))
-    .leftJoin(txInvoice, eq(transactions.invoiceId, txInvoice.id));
+    .leftJoin(txInvoice, eq(transactions.invoiceId, txInvoice.id))
+    .leftJoin(txAllocation, eq(transactions.allocationId, txAllocation.id));
 }
 
 type ItemRow = Awaited<ReturnType<ReturnType<typeof baseItemQuery>['execute']>>[number];
@@ -417,6 +439,10 @@ function toItem(row: ItemRow, actor: Actor): TransactionItem {
         : null,
     createdBy: { id: row.createdById, name: row.createdByName },
     project: row.projectId !== null && row.projectName !== null ? { id: row.projectId, name: row.projectName } : null,
+    allocation:
+      row.allocationId !== null && row.allocationName !== null && row.allocationKind !== null
+        ? { id: row.allocationId, name: row.allocationName, kind: row.allocationKind }
+        : null,
     invoice:
       row.invoiceId !== null && row.invoiceNumber !== null ? { id: row.invoiceId, number: row.invoiceNumber } : null,
     receiptCount: row.receiptCount,
@@ -460,6 +486,11 @@ export async function listTransactions(
   if (query.to) conditions.push(lt(transactions.occurredAt, new Date(query.to)));
   if (query.type) conditions.push(eq(transactions.type, query.type));
   if (query.categoryId) conditions.push(eq(transactions.categoryId, query.categoryId));
+  if (query.projectId) conditions.push(eq(transactions.projectId, query.projectId));
+  if (query.allocationId) conditions.push(eq(transactions.allocationId, query.allocationId));
+  if (query.unallocated) {
+    conditions.push(eq(transactions.type, 'expense'), isNull(transactions.allocationId));
+  }
   if (query.q) {
     // Escape wildcard LIKE agar "%" / "_" dari user dicari apa adanya.
     const pattern = `%${query.q.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;

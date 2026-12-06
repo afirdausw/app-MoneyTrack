@@ -92,8 +92,13 @@ export const transactionInputSchema = z
     projectId: idSchema.nullish(),
     /** Mode bisnis: pemasukan ini adalah pembayaran invoice. */
     invoiceId: idSchema.nullish(),
+    /** Mode bisnis: pos alokasi dana project (khusus pengeluaran; project ikut pos bila kosong). */
+    allocationId: idSchema.nullish(),
   })
   .superRefine((value, ctx) => {
+    if (value.allocationId && value.type !== 'expense') {
+      ctx.addIssue({ code: 'custom', path: ['allocationId'], message: 'Pos alokasi hanya untuk pengeluaran' });
+    }
     if (value.invoiceId && value.type !== 'income') {
       ctx.addIssue({ code: 'custom', path: ['invoiceId'], message: 'Pembayaran invoice harus berupa pemasukan' });
     }
@@ -132,6 +137,10 @@ export const transactionQuerySchema = z.object({
   type: z.enum(TRANSACTION_TYPES).optional(),
   walletId: idSchema.optional(),
   categoryId: idSchema.optional(),
+  projectId: idSchema.optional(),
+  allocationId: idSchema.optional(),
+  /** `1` = hanya pengeluaran project yang belum dimasukkan ke pos alokasi (butuh `projectId`). */
+  unallocated: z.literal('1').optional(),
   /** Kata kunci pada keterangan/catatan. */
   q: z.string().trim().max(100, 'Kata kunci maksimal 100 karakter').optional(),
   /** Rentang nominal dalam mata uang Workspace (minor unit, dibandingkan dengan nominal terkonversi). */

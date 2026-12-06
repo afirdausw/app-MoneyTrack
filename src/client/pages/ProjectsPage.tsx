@@ -1,13 +1,16 @@
-import { Building2, FolderKanban, Plus } from 'lucide-react';
+import { Building2, FolderKanban, Plus, Wallet } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
+import type { TransactionPrefill } from '@client/components/TransactionDialog';
 import { FormField, Select, getInputClassName } from '@client/components/FormField';
 import { Modal, ModalBody, ModalFooter, ModalHeader } from '@client/components/Modal';
 import { SegmentThumb } from '@client/components/SegmentThumb';
 import { AmountInput, EmptyState, ErrorBox, PageToolbar, PrimaryButton, ProgressBar, SecondaryButton, LoadingSkeleton } from '@client/components/ui';
-import { ApiRequestError, apiFetch } from '@client/lib/api';
+import { apiFetch } from '@client/lib/api';
 import { PROJECT_STATUS } from '@client/lib/labels';
 import { useApi } from '@client/lib/useApi';
-import type { ClientItem, ProjectItem, ProjectStatus, WorkspaceSummary } from '@shared/types/domain';
+import { ProjectDetail } from '@client/pages/ProjectDetail';
+import { DeleteRow, Stat, useAction } from '@client/pages/projectUi';
+import type { ClientItem, ProjectItem, ProjectStatus, TransactionItem, WorkspaceSummary, WorkspaceWallet } from '@shared/types/domain';
 import { budgetPercent, budgetStatus } from '@shared/utils/budget';
 import { formatMoney } from '@client/lib/privacy';
 import { formatAmountInput, parseAmountInput } from '@shared/utils/money';
@@ -15,17 +18,22 @@ import { canManagePlanning } from '@shared/utils/permissions';
 
 interface ProjectsPageProps {
   workspace: WorkspaceSummary;
+  wallets: WorkspaceWallet[];
   dataVersion: number;
   onChanged: () => void;
+  onOpenTransaction: (item: TransactionItem) => void;
+  onRecord: (prefill: TransactionPrefill) => void;
 }
 
 type Dialog = { kind: 'project'; item: ProjectItem | null } | { kind: 'client'; item: ClientItem | null };
 
-export function ProjectsPage({ workspace, dataVersion, onChanged }: ProjectsPageProps) {
+export function ProjectsPage({ workspace, wallets, dataVersion, onChanged, onOpenTransaction, onRecord }: ProjectsPageProps) {
   const [tab, setTab] = useState<'projects' | 'clients'>('projects');
   const projects = useApi<ProjectItem[]>(`/api/workspaces/${workspace.id}/projects`, dataVersion);
   const clients = useApi<ClientItem[]>(`/api/workspaces/${workspace.id}/clients`, dataVersion);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  /** Project yang sedang dibuka detail alokasinya. */
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
   const canManage = canManagePlanning(workspace.role);
   const currency = workspace.primaryCurrency;
@@ -40,6 +48,53 @@ export function ProjectsPage({ workspace, dataVersion, onChanged }: ProjectsPage
   const clientList = clients.data ?? [];
   const totalProfit = projectList.reduce((acc, p) => acc + p.profitMinor, 0);
   const activeCount = projectList.filter((p) => p.status === 'active').length;
+  const selected = selectedId === null ? null : (projectList.find((p) => p.id === selectedId) ?? null);
+
+  const dialogs =
+    dialog?.kind === 'project' ? (
+      <ProjectDialog
+        key={dialog.item?.id ?? 'new'}
+        open={open}
+        onClose={() => setOpen(false)}
+        onExited={() => setDialog(null)}
+        workspace={workspace}
+        project={dialog.item}
+        clients={clientList}
+        wallets={wallets}
+        usedWalletIds={projectList.filter((p) => p.wallet && p.id !== dialog.item?.id).map((p) => p.wallet!.id)}
+        onChanged={onChanged}
+        onDeleted={() => setSelectedId(null)}
+      />
+    ) : dialog?.kind === 'client' ? (
+      <ClientDialog
+        key={dialog.item?.id ?? 'new'}
+        open={open}
+        onClose={() => setOpen(false)}
+        onExited={() => setDialog(null)}
+        workspace={workspace}
+        client={dialog.item}
+        onChanged={onChanged}
+      />
+    ) : null;
+
+  if (selected) {
+    return (
+      <>
+        <ProjectDetail
+          key={selected.id}
+          workspace={workspace}
+          project={selected}
+          dataVersion={dataVersion}
+          onBack={() => setSelectedId(null)}
+          onEdit={() => show({ kind: 'project', item: selected })}
+          onChanged={onChanged}
+          onOpenTransaction={onOpenTransaction}
+          onRecord={onRecord}
+        />
+        {dialogs}
+      </>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -86,13 +141,14 @@ export function ProjectsPage({ workspace, dataVersion, onChanged }: ProjectsPage
         ) : projectList.length === 0 ? (
           <EmptyState>
             <FolderKanban className="mx-auto mb-2 h-8 w-8 text-slate-300" />
-            Belum ada project. Tautkan pemasukan & biaya ke project untuk melihat profit bersihnya.
+            Belum ada project. Tautkan pemasukan & biaya ke project untuk melihat profit bersihnya, lalu bagi dananya
+            ke pos-pos alokasi.
           </EmptyState>
         ) : (
           <ul className="grid gap-3 lg:grid-cols-2">
             {projectList.map((p) => (
               <li key={p.id}>
-                <ProjectCard project={p} currency={currency} canManage={canManage} onOpen={() => show({ kind: 'project', item: p })} />
+                <ProjectCard project={p} currency={currency} onOpen={() => setSelectedId(p.id)} />
               </li>
             ))}
           </ul>
@@ -147,28 +203,7 @@ export function ProjectsPage({ workspace, dataVersion, onChanged }: ProjectsPage
         </ul>
       )}
 
-      {dialog?.kind === 'project' ? (
-        <ProjectDialog
-          key={dialog.item?.id ?? 'new'}
-          open={open}
-          onClose={() => setOpen(false)}
-          onExited={() => setDialog(null)}
-          workspace={workspace}
-          project={dialog.item}
-          clients={clientList}
-          onChanged={onChanged}
-        />
-      ) : dialog?.kind === 'client' ? (
-        <ClientDialog
-          key={dialog.item?.id ?? 'new'}
-          open={open}
-          onClose={() => setOpen(false)}
-          onExited={() => setDialog(null)}
-          workspace={workspace}
-          client={dialog.item}
-          onChanged={onChanged}
-        />
-      ) : null}
+      {dialogs}
     </div>
   );
 }
@@ -179,26 +214,16 @@ function Loading() {
   );
 }
 
-function Stat({ label, value, tone = 'text-slate-900', className = '' }: { label: string; value: string; tone?: string; className?: string }) {
-  return (
-    <div className={`min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs ${className}`}>
-      <p className="truncate text-xs font-medium text-slate-500">{label}</p>
-      <p className={`mt-1 truncate text-lg font-bold tracking-tight tabular-nums sm:text-xl ${tone}`}>{value}</p>
-    </div>
-  );
-}
-
 function ProjectCard({
   project,
   currency,
-  canManage,
   onOpen,
 }: {
   project: ProjectItem;
   currency: WorkspaceSummary['primaryCurrency'];
-  canManage: boolean;
   onOpen: () => void;
 }) {
+  const unallocated = project.incomeMinor - project.allocatedMinor;
   const status = PROJECT_STATUS[project.status];
   const hasBudget = project.budgetMinor > 0;
   const percent = budgetPercent(project.expenseMinor, hasBudget ? project.budgetMinor : null);
@@ -206,13 +231,19 @@ function ProjectCard({
     <button
       type="button"
       onClick={onOpen}
-      disabled={!canManage}
-      className="flex h-full w-full flex-col rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs transition enabled:hover:border-slate-300"
+      className="flex h-full w-full flex-col rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-xs transition hover:border-slate-300"
     >
       <div className="flex items-start justify-between gap-2">
         <span className="min-w-0">
           <span className="block truncate text-sm font-semibold text-slate-900">{project.name}</span>
-          <span className="block truncate text-xs text-slate-500">{project.client?.name ?? 'Tanpa klien'}</span>
+          <span className="flex min-w-0 items-center gap-1.5 truncate text-xs text-slate-500">
+            {project.client?.name ?? 'Tanpa klien'}
+            {project.wallet ? (
+              <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                · <Wallet className="h-3 w-3 shrink-0" /> {project.wallet.name}
+              </span>
+            ) : null}
+          </span>
         </span>
         <span className={`shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${status.tone}`}>{status.label}</span>
       </div>
@@ -240,48 +271,15 @@ function ProjectCard({
           </p>
         </div>
       ) : null}
+      {project.allocations.length > 0 ? (
+        <p className={`mt-3 text-[11px] tabular-nums ${unallocated < 0 ? 'font-medium text-rose-700' : 'text-slate-500'}`}>
+          {project.allocations.length} pos alokasi ·{' '}
+          {unallocated < 0
+            ? `alokasi melebihi dana masuk ${formatMoney(-unallocated, currency)}`
+            : `belum dialokasikan ${formatMoney(unallocated, currency)}`}
+        </p>
+      ) : null}
     </button>
-  );
-}
-
-function useAction(onChanged: () => void, onClose: () => void) {
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  async function run(action: () => Promise<unknown>) {
-    setBusy(true);
-    setError(null);
-    try {
-      await action();
-      onChanged();
-      onClose();
-    } catch (err) {
-      setError(err instanceof ApiRequestError ? err.message : 'Terjadi kesalahan.');
-      setBusy(false);
-    }
-  }
-  return { error, setError, busy, run };
-}
-
-function DeleteRow({ label, note, onConfirm, busy }: { label: string; note: string; onConfirm: () => void; busy: boolean }) {
-  const [confirm, setConfirm] = useState(false);
-  return (
-    <div className="space-y-2 border-t border-slate-100 pt-4">
-      <p className="text-xs leading-relaxed text-slate-500">{note}</p>
-      {confirm ? (
-        <button
-          type="button"
-          onClick={onConfirm}
-          disabled={busy}
-          className="rounded-lg bg-rose-600 px-3 py-2 text-xs font-semibold text-white hover:bg-rose-700"
-        >
-          Ya, {label.toLowerCase()}
-        </button>
-      ) : (
-        <button type="button" onClick={() => setConfirm(true)} className="rounded-lg px-2 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50">
-          {label}
-        </button>
-      )}
-    </div>
   );
 }
 
@@ -292,7 +290,10 @@ function ProjectDialog({
   workspace,
   project,
   clients,
+  wallets,
+  usedWalletIds,
   onChanged,
+  onDeleted,
 }: {
   open: boolean;
   onClose: () => void;
@@ -300,13 +301,18 @@ function ProjectDialog({
   workspace: WorkspaceSummary;
   project: ProjectItem | null;
   clients: ClientItem[];
+  wallets: WorkspaceWallet[];
+  /** Dompet yang sudah menjadi dompet khusus project lain. */
+  usedWalletIds: number[];
   onChanged: () => void;
+  onDeleted: () => void;
 }) {
   const currency = workspace.primaryCurrency;
   const [name, setName] = useState(project?.name ?? '');
   const [clientId, setClientId] = useState(project?.client ? String(project.client.id) : '');
   const [status, setStatus] = useState<ProjectStatus>(project?.status ?? 'active');
   const [budget, setBudget] = useState(project?.budgetMinor ? formatAmountInput(project.budgetMinor, currency) : '');
+  const [walletId, setWalletId] = useState(project?.wallet ? String(project.wallet.id) : '');
   const { error, setError, busy, run } = useAction(onChanged, onClose);
 
   function submit(event: FormEvent) {
@@ -314,7 +320,13 @@ function ProjectDialog({
     if (name.trim().length < 2) return setError('Nama project minimal 2 karakter.');
     const budgetMinor = budget.trim() ? parseAmountInput(budget, currency) : 0;
     if (budgetMinor === null || budgetMinor < 0) return setError('Anggaran harus angka.');
-    const payload = { name: name.trim(), clientId: clientId ? Number(clientId) : null, status, budgetMinor };
+    const payload = {
+      name: name.trim(),
+      clientId: clientId ? Number(clientId) : null,
+      status,
+      budgetMinor,
+      walletId: walletId ? Number(walletId) : null,
+    };
     void run(() =>
       apiFetch(project ? `/api/workspaces/${workspace.id}/projects/${project.id}` : `/api/workspaces/${workspace.id}/projects`, {
         method: project ? 'PATCH' : 'POST',
@@ -360,6 +372,22 @@ function ProjectDialog({
               </Select>
             </FormField>
           </div>
+          <FormField
+            id="project-wallet"
+            label="Dompet khusus project (opsional)"
+            hint="Transaksi dari dompet ini otomatis dihitung ke project, sehingga saldonya mencerminkan kas project."
+          >
+            <Select id="project-wallet" value={walletId} onChange={(e) => setWalletId(e.target.value)}>
+              <option value="">Tanpa dompet khusus</option>
+              {wallets
+                .filter((w) => !usedWalletIds.includes(w.id))
+                .map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name} ({w.currency})
+                  </option>
+                ))}
+            </Select>
+          </FormField>
           <FormField id="project-budget" label="Anggaran biaya (opsional)" hint="Dipakai untuk memantau biaya project.">
             <AmountInput id="project-budget" currency={currency} value={budget} onChange={(e) => setBudget(e.target.value)} />
           </FormField>
@@ -367,9 +395,14 @@ function ProjectDialog({
           {project ? (
             <DeleteRow
               label="Hapus project"
-              note="Transaksi project tetap ada, hanya dilepas dari project ini. Invoice project tetap tersimpan."
+              note="Transaksi project tetap ada, hanya dilepas dari project ini. Invoice project tetap tersimpan. Pos alokasi ikut terhapus."
               busy={busy}
-              onConfirm={() => void run(() => apiFetch(`/api/workspaces/${workspace.id}/projects/${project.id}`, { method: 'DELETE' }))}
+              onConfirm={() =>
+                void run(async () => {
+                  await apiFetch(`/api/workspaces/${workspace.id}/projects/${project.id}`, { method: 'DELETE' });
+                  onDeleted();
+                })
+              }
             />
           ) : null}
         </form>

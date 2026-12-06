@@ -63,6 +63,7 @@ flowchart LR
 - [x] Export laporan ke **Excel / CSV** dan laporan **PDF** lewat cetak browser (Laporan Arus Kas / Kas Bersama / Laba Rugi).
 - [x] Grafik tren arus kas 6/12 bulan (warna lolos uji buta warna) + tampilan tabel.
 - Kurs valas otomatis terjadwal dan impor mutasi rekening CSV/Excel.
+- [x] **Alokasi dana project** (mode bisnis): bagi dana masuk project ke pos biaya & bagian orang, pantau terpakai/overbudget per pos, status bayar per orang (belum/sebagian/lunas), dana belum dialokasikan, pengeluaran yang belum masuk pos, dan dompet khusus project.
 - [x] Pencarian transaksi lanjutan: kata kunci, kategori, rentang nominal, semua periode.
 - [x] **Kustomisasi tampilan**: ikon & warna Workspace, dompet, dan kategori (picker bersama, bawaan per mode/jenis), plus **mode privasi** untuk menyembunyikan nominal (per perangkat).
 - Awal bulan keuangan kustom (mis. mulai tanggal gajian) untuk budget, laporan, dan ringkasan bulan ini.

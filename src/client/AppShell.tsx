@@ -455,7 +455,14 @@ export function AppShell({
           ) : view === 'reports' ? (
             <ReportsPage workspace={workspace} dataVersion={dataVersion} />
           ) : view === 'business' ? (
-            <ProjectsPage workspace={workspace} dataVersion={dataVersion} onChanged={bumpData} />
+            <ProjectsPage
+              workspace={workspace}
+              wallets={wallets}
+              dataVersion={dataVersion}
+              onChanged={bumpData}
+              onOpenTransaction={openItem}
+              onRecord={(prefill) => openTransaction({ transactionId: null, prefill })}
+            />
           ) : view === 'invoices' ? (
             <InvoicesPage
               workspace={workspace}

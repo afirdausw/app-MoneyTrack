@@ -8,8 +8,10 @@ import { SESSION_COOKIE_NAME } from '@server/lib/security';
 import { createSessionForUser, createUserWithDefaultWorkspace } from '@server/services/auth-service';
 import type {
   ApiError,
+  AuditLogPage,
   ClientItem,
   InvoiceItem,
+  ProjectAllocationSummary,
   ProjectItem,
   TransactionDetail,
   TransactionPage,
@@ -188,6 +190,117 @@ describe.skipIf(!env.DATABASE_URL)('business routes (klien, project, invoice)', 
 
     const list = (await send<TransactionPage>('owner', 'GET', `${base()}/transactions`)).body.data;
     expect(list.items.find((t) => t.title === 'Hosting & domain')?.project?.name).toBe('Website Company Profile');
+  });
+
+  it('allocates project funds into pos, tracks spending/payout, and links a dedicated project wallet', async () => {
+    const eventWallet = (
+      await send<WorkspaceWallet>('owner', 'POST', `${base()}/wallets`, {
+        name: 'Kas Event',
+        kind: 'cash',
+        currency: 'IDR',
+        visibilityMode: 'workspace_only',
+      })
+    ).body.data.id;
+
+    const project = await send<ProjectItem>('owner', 'POST', `${base()}/projects`, { name: 'Event Gathering', walletId: eventWallet });
+    expect(project.status).toBe(201);
+    expect(project.body.data.wallet).toEqual({ id: eventWallet, name: 'Kas Event' });
+    const projectId = project.body.data.id;
+    const other = await send<ProjectItem>('owner', 'POST', `${base()}/projects`, { name: 'Lain', walletId: eventWallet });
+    expect(other.status).toBe(409);
+    expect(other.body.error.code).toBe('WALLET_IN_USE');
+
+    // Dana masuk ke dompet project tanpa memilih project → otomatis dihitung ke project.
+    const income = await send<TransactionDetail>('owner', 'POST', `${base()}/transactions`, {
+      type: 'income',
+      walletId: eventWallet,
+      amountMinor: 10_000_000,
+      title: 'Pembayaran event',
+    });
+    expect(income.status).toBe(201);
+    expect(income.body.data.project?.id).toBe(projectId);
+
+    const pos = async (kind: 'expense' | 'payout', name: string, plannedMinor: number) => {
+      const res = await send<{ id: number }>('owner', 'POST', `${base()}/projects/${projectId}/allocations`, { kind, name, plannedMinor });
+      expect(res.status).toBe(201);
+      return res.body.data.id;
+    };
+    const transport = await pos('expense', 'Transportasi', 2_000_000);
+    await pos('payout', 'Budi', 2_000_000);
+    const sari = await pos('payout', 'Sari', 2_000_000);
+    expect((await send('member', 'POST', `${base()}/projects/${projectId}/allocations`, { kind: 'expense', name: 'X', plannedMinor: 1 })).status).toBe(403);
+
+    // Pos tanpa project eksplisit → project diwarisi dari pos.
+    const spent = await send<TransactionDetail>('owner', 'POST', `${base()}/transactions`, {
+      type: 'expense',
+      walletId: wallet,
+      amountMinor: 2_350_000,
+      title: 'Sewa bus',
+      allocationId: transport,
+    });
+    expect(spent.status).toBe(201);
+    expect(spent.body.data.project?.id).toBe(projectId);
+    expect(spent.body.data.allocation).toEqual({ id: transport, name: 'Transportasi', kind: 'expense' });
+
+    await send('owner', 'POST', `${base()}/transactions`, {
+      type: 'expense',
+      walletId: eventWallet,
+      amountMinor: 1_000_000,
+      title: 'Bayar Sari (sebagian)',
+      allocationId: sari,
+    });
+    await send('owner', 'POST', `${base()}/transactions`, { type: 'expense', walletId: eventWallet, amountMinor: 250_000, title: 'Parkir' });
+
+    // Validasi: pos hanya untuk pengeluaran, dan harus milik project yang dipilih.
+    const onIncome = await send('owner', 'POST', `${base()}/transactions`, {
+      type: 'income',
+      walletId: wallet,
+      amountMinor: 1,
+      title: 'x',
+      allocationId: transport,
+    });
+    expect(onIncome.body.error.code).toBe('VALIDATION_ERROR');
+    const mismatch = await send('owner', 'POST', `${base()}/transactions`, {
+      type: 'expense',
+      walletId: wallet,
+      amountMinor: 1,
+      title: 'x',
+      projectId: (await send<ProjectItem>('owner', 'POST', `${base()}/projects`, { name: 'Project B' })).body.data.id,
+      allocationId: transport,
+    });
+    expect(mismatch.body.error.code).toBe('ALLOCATION_PROJECT_MISMATCH');
+
+    const summary = await send<ProjectAllocationSummary>('member', 'GET', `${base()}/projects/${projectId}/allocations`);
+    expect(summary.status).toBe(200);
+    expect(summary.body.data).toMatchObject({
+      incomeMinor: 10_000_000,
+      expenseMinor: 3_600_000,
+      allocatedMinor: 6_000_000,
+      unallocatedMinor: 4_000_000,
+      usedMinor: 3_350_000,
+      unassignedExpenseMinor: 250_000,
+      unassignedCount: 1,
+      cashMinor: 6_400_000,
+    });
+    expect(summary.body.data.allocations.map((a) => [a.name, a.usedMinor])).toEqual([
+      ['Transportasi', 2_350_000],
+      ['Budi', 0],
+      ['Sari', 1_000_000],
+    ]);
+
+    const unassigned = await send<TransactionPage>('owner', 'GET', `${base()}/transactions?projectId=${projectId}&unallocated=1`);
+    expect(unassigned.body.data.items.map((t) => t.title)).toEqual(['Parkir']);
+
+    // Hapus pos → transaksinya tetap ada, kembali ke "belum masuk pos".
+    expect((await send('owner', 'DELETE', `${base()}/projects/${projectId}/allocations/${sari}`)).status).toBe(200);
+    const after = await send<ProjectAllocationSummary>('owner', 'GET', `${base()}/projects/${projectId}/allocations`);
+    expect(after.body.data.unassignedCount).toBe(2);
+    expect(after.body.data.expenseMinor).toBe(3_600_000);
+
+    const audit = await send<AuditLogPage>('owner', 'GET', `${base()}/audit-logs?entityType=project_allocation`);
+    const summaries = audit.body.data.items.map((i) => i.summary.replace(/\s/g, ' '));
+    expect(summaries).toContain('menambah bagian "Budi" Rp 2.000.000 di project "Event Gathering"');
+    expect(summaries).toContain('menghapus bagian "Sari" dari project "Event Gathering"');
   });
 
   it('validates links, numbers and roles', async () => {

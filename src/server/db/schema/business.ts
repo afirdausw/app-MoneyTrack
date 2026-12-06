@@ -1,5 +1,6 @@
-import { bigint, datetime, mysqlEnum, mysqlTable, text, uniqueIndex, varchar } from 'drizzle-orm/mysql-core';
+import { bigint, datetime, index, mysqlEnum, mysqlTable, text, uniqueIndex, varchar } from 'drizzle-orm/mysql-core';
 import { createdAtColumn, defaultNowDatetime } from '@server/db/schema/helpers';
+import { wallets } from '@server/db/schema/finance';
 import { workspaces } from '@server/db/schema/workspaces';
 
 export const clients = mysqlTable('clients', {
@@ -15,7 +16,9 @@ export const clients = mysqlTable('clients', {
   createdAt: createdAtColumn(),
 });
 
-export const projects = mysqlTable('projects', {
+export const projects = mysqlTable(
+  'projects',
+  {
   id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
   workspaceId: bigint('workspace_id', { mode: 'number', unsigned: true })
     .notNull()
@@ -26,8 +29,38 @@ export const projects = mysqlTable('projects', {
   name: varchar('name', { length: 160 }).notNull(),
   status: mysqlEnum('status', ['active', 'completed', 'paused']).notNull().default('active'),
   budgetMinor: bigint('budget_minor', { mode: 'number' }).default(0).notNull(),
+  /** Dompet khusus project (opsional): transaksi dompet ini otomatis dihitung ke project. Satu dompet maks. satu project. */
+  walletId: bigint('wallet_id', { mode: 'number', unsigned: true }).references(() => wallets.id, {
+    onDelete: 'set null',
+  }),
   createdAt: createdAtColumn(),
-});
+  },
+  (table) => [uniqueIndex('uq_project_wallet').on(table.walletId)]
+);
+
+/**
+ * Pos alokasi dana project: `expense` = pos biaya (transportasi, konsumsi, …),
+ * `payout` = bagian untuk orang (nama bebas) dengan status dibayar.
+ * Realisasi dihitung dari transaksi pengeluaran yang `allocation_id`-nya menunjuk ke pos ini.
+ */
+export const projectAllocations = mysqlTable(
+  'project_allocations',
+  {
+    id: bigint('id', { mode: 'number', unsigned: true }).autoincrement().primaryKey(),
+    workspaceId: bigint('workspace_id', { mode: 'number', unsigned: true })
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    projectId: bigint('project_id', { mode: 'number', unsigned: true })
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    kind: mysqlEnum('kind', ['expense', 'payout']).notNull().default('expense'),
+    name: varchar('name', { length: 140 }).notNull(),
+    plannedMinor: bigint('planned_minor', { mode: 'number' }).notNull().default(0),
+    notes: text('notes'),
+    createdAt: createdAtColumn(),
+  },
+  (table) => [index('idx_allocation_project').on(table.projectId)]
+);
 
 export const invoices = mysqlTable(
   'invoices',

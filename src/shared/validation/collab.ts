@@ -54,7 +54,7 @@ export const settlePairSchema = z
 
 export const auditQuerySchema = z.object({
   entityType: z
-    .enum(['transaction', 'member', 'split', 'wallet', 'workspace', 'goal_contribution', 'invoice'])
+    .enum(['transaction', 'member', 'split', 'wallet', 'workspace', 'goal_contribution', 'invoice', 'project_allocation'])
     .optional(),
   before: idSchema.optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30),

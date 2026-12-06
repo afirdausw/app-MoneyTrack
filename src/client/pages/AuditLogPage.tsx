@@ -1,4 +1,4 @@
-import { ArrowLeftRight, History, Settings2, Split, Target, Users, Wallet } from 'lucide-react';
+import { ArrowLeftRight, FileText, FolderKanban, History, Settings2, Split, Target, Users, Wallet } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { EmptyState, ErrorBox, LoadingSkeleton } from '@client/components/ui';
 import { apiFetch } from '@client/lib/api';
@@ -20,6 +20,12 @@ const FILTERS: Array<{ value: string; label: string }> = [
   { value: 'workspace', label: 'Pengaturan' },
 ];
 
+/** Filter tambahan khusus Workspace bisnis. */
+const BUSINESS_FILTERS: Array<{ value: string; label: string }> = [
+  { value: 'invoice', label: 'Invoice' },
+  { value: 'project_allocation', label: 'Alokasi Project' },
+];
+
 const ENTITY_ICON: Record<string, typeof Wallet> = {
   transaction: ArrowLeftRight,
   split: Split,
@@ -27,6 +33,8 @@ const ENTITY_ICON: Record<string, typeof Wallet> = {
   wallet: Wallet,
   goal_contribution: Target,
   workspace: Settings2,
+  invoice: FileText,
+  project_allocation: FolderKanban,
 };
 
 const ACTION_TONE: Record<AuditLogItem['action'], string> = {
@@ -95,7 +103,7 @@ export function AuditLogPage({ workspace, dataVersion }: AuditLogPageProps) {
   return (
     <div className="space-y-4">
       <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1">
-        {FILTERS.map((f) => (
+        {(workspace.type === 'business' ? [...FILTERS, ...BUSINESS_FILTERS] : FILTERS).map((f) => (
           <button
             key={f.value}
             type="button"

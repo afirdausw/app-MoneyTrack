@@ -67,6 +67,8 @@ const ERRORS: Record<TransactionErrorCode | 'RECEIPT_NOT_FOUND' | 'RECEIPT_LIMIT
   RECURRING_TYPE_MISMATCH: [400, 'Jenis transaksi harus sama dengan jenis tagihan rutin.'],
   PROJECT_NOT_FOUND: [400, 'Project tidak ditemukan di Workspace ini.'],
   INVOICE_NOT_FOUND: [400, 'Invoice tidak ditemukan di Workspace ini.'],
+  ALLOCATION_NOT_FOUND: [400, 'Pos alokasi tidak ditemukan di Workspace ini.'],
+  ALLOCATION_PROJECT_MISMATCH: [400, 'Pos alokasi bukan milik project yang dipilih.'],
   FORBIDDEN: [403, 'Kamu hanya bisa mengubah transaksi milikmu sendiri.'],
 };
 

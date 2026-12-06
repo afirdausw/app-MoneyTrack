@@ -1,6 +1,6 @@
 import { and, asc, eq, gte, lt, ne, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/mysql-core';
-import { categories, invoices, projects, transactions, users, wallets } from '@server/db/schema';
+import { categories, invoices, projectAllocations, projects, transactions, users, wallets } from '@server/db/schema';
 import type { DbClient } from '@server/lib/http';
 import { type CellValue, type Sheet, type SheetColumn } from '@server/lib/xlsx';
 import type { CurrencyCode, ReportSummary, TrendPoint, WorkspaceSummary } from '@shared/types/domain';
@@ -178,6 +178,7 @@ export async function exportSheets(
       rate: transactions.exchangeRateToWorkspace,
       convertedMinor: transactions.convertedAmountMinor,
       project: projects.name,
+      allocation: projectAllocations.name,
       invoice: invoices.invoiceNumber,
       notes: transactions.notes,
       createdBy: users.name,
@@ -187,6 +188,7 @@ export async function exportSheets(
     .leftJoin(targetWallet, eq(transactions.transferTargetWalletId, targetWallet.id))
     .leftJoin(categories, eq(transactions.categoryId, categories.id))
     .leftJoin(projects, eq(transactions.projectId, projects.id))
+    .leftJoin(projectAllocations, eq(transactions.allocationId, projectAllocations.id))
     .leftJoin(invoices, eq(transactions.invoiceId, invoices.id))
     .innerJoin(users, eq(transactions.createdByUserId, users.id))
     .where(and(eq(transactions.workspaceId, workspace.id), gte(transactions.occurredAt, from), lt(transactions.occurredAt, to)))
@@ -210,6 +212,7 @@ export async function exportSheets(
     { header: 'Kurs', width: 12 },
     { header: `Nominal (${primary})`, width: 17, format: amountFormat(primary) },
     { header: 'Project', width: 22 },
+    { header: 'Pos Alokasi', width: 20 },
     { header: 'Invoice', width: 16 },
     { header: 'Catatan', width: 30 },
     { header: 'Dicatat oleh', width: 18 },
@@ -231,6 +234,7 @@ export async function exportSheets(
       currency === primary ? null : Number(r.rate),
       r.type === 'transfer' ? null : sign * major(r.convertedMinor, primary),
       r.project,
+      r.allocation,
       r.invoice,
       r.notes,
       r.createdBy,
