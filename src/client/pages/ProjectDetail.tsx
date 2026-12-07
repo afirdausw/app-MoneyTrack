@@ -149,6 +149,30 @@ export function ProjectDetail({
             />
           </section>
 
+          {data.allocations.length > 0 ? (
+            <section className="grid grid-cols-2 gap-3 xl:grid-cols-3">
+              <Stat
+                label="Total over"
+                value={formatMoney(data.overMinor, currency)}
+                tone={data.overMinor > 0 ? 'text-rose-700' : 'text-slate-900'}
+                hint={data.overCount > 0 ? `${data.overCount} pos melebihi rencana` : 'Semua pos sesuai rencana'}
+              />
+              <Stat
+                label="Belum terbayar"
+                value={formatMoney(data.unpaidPayoutMinor, currency)}
+                tone={data.unpaidPayoutMinor > 0 ? 'text-amber-700' : 'text-slate-900'}
+                hint={data.unpaidPayoutCount > 0 ? `${data.unpaidPayoutCount} orang belum lunas` : 'Semua bagian sudah lunas'}
+              />
+              <Stat
+                label="Perkiraan sisa akhir"
+                value={`${data.projectedMinor < 0 ? '−' : ''}${formatMoney(Math.abs(data.projectedMinor), currency)}`}
+                tone={data.projectedMinor < 0 ? 'text-rose-700' : 'text-emerald-700'}
+                hint={data.projectedMinor < 0 ? 'Dana kurang bila semua dibayar' : 'Sisa kas setelah semua dibayar'}
+                className="col-span-2 xl:col-span-1"
+              />
+            </section>
+          ) : null}
+
           {data.allocations.length === 0 ? (
             <EmptyState>
               <Receipt className="mx-auto mb-2 h-8 w-8 text-slate-300" />

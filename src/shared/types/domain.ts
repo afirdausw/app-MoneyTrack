@@ -389,6 +389,16 @@ export interface ProjectAllocationSummary {
   unassignedExpenseMinor: number;
   unassignedCount: number;
   cashMinor: number;
+  /** Total kelebihan di atas rencana (pos biaya over + bagian lebih bayar) & jumlah posnya. */
+  overMinor: number;
+  overCount: number;
+  /** Bagian orang yang belum dibayar & jumlah orang yang belum lunas. */
+  unpaidPayoutMinor: number;
+  unpaidPayoutCount: number;
+  /** Sisa rencana pos biaya yang belum terpakai. */
+  remainingExpenseMinor: number;
+  /** Perkiraan sisa kas setelah semua bagian dibayar & pos biaya terpakai (negatif = kurang dana). */
+  projectedMinor: number;
   allocations: ProjectAllocationItem[];
 }
 

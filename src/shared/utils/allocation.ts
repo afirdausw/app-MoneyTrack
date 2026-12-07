@@ -21,10 +21,25 @@ export interface AllocationTotalsInput {
   incomeMinor: number;
   /** Total pengeluaran project (semua, termasuk yang belum masuk pos). */
   expenseMinor: number;
-  allocations: Array<{ plannedMinor: number; usedMinor: number }>;
+  allocations: Array<{ kind: AllocationKind; plannedMinor: number; usedMinor: number }>;
 }
 
 export interface AllocationTotals {
+  /** Total kelebihan realisasi di atas rencana (pos biaya over + bagian orang lebih bayar). */
+  overMinor: number;
+  /** Jumlah pos yang melebihi rencana. */
+  overCount: number;
+  /** Bagian orang yang belum dibayar (kekurangan bayar semua bagian). */
+  unpaidPayoutMinor: number;
+  /** Jumlah orang yang belum lunas. */
+  unpaidPayoutCount: number;
+  /** Sisa rencana pos biaya yang belum terpakai. */
+  remainingExpenseMinor: number;
+  /**
+   * Perkiraan sisa kas setelah semua kewajiban selesai:
+   * sisa kas − bagian orang yang belum dibayar − sisa pos biaya. Negatif = dana akan kurang.
+   */
+  projectedMinor: number;
   /** Jumlah rencana semua pos. */
   allocatedMinor: number;
   /** Dana masuk yang belum dibagi ke pos (negatif = alokasi melebihi dana masuk). */
@@ -40,11 +55,24 @@ export interface AllocationTotals {
 export function allocationTotals({ incomeMinor, expenseMinor, allocations }: AllocationTotalsInput): AllocationTotals {
   const allocatedMinor = allocations.reduce((acc, a) => acc + a.plannedMinor, 0);
   const usedMinor = allocations.reduce((acc, a) => acc + a.usedMinor, 0);
+  const over = allocations.filter((a) => a.usedMinor > a.plannedMinor);
+  const unpaid = allocations.filter((a) => a.kind === 'payout' && a.usedMinor < a.plannedMinor);
+  const unpaidPayoutMinor = unpaid.reduce((acc, a) => acc + (a.plannedMinor - a.usedMinor), 0);
+  const remainingExpenseMinor = allocations
+    .filter((a) => a.kind === 'expense')
+    .reduce((acc, a) => acc + Math.max(0, a.plannedMinor - a.usedMinor), 0);
+  const cashMinor = incomeMinor - expenseMinor;
   return {
     allocatedMinor,
     unallocatedMinor: incomeMinor - allocatedMinor,
     usedMinor,
     unassignedExpenseMinor: Math.max(0, expenseMinor - usedMinor),
-    cashMinor: incomeMinor - expenseMinor,
+    cashMinor,
+    overMinor: over.reduce((acc, a) => acc + (a.usedMinor - a.plannedMinor), 0),
+    overCount: over.length,
+    unpaidPayoutMinor,
+    unpaidPayoutCount: unpaid.length,
+    remainingExpenseMinor,
+    projectedMinor: cashMinor - unpaidPayoutMinor - remainingExpenseMinor,
   };
 }
